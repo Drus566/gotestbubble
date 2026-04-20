@@ -30,6 +30,9 @@ type model struct {
 
 	// Индексы столбцов для удобства (в том же порядке, что и в таблице)
 	columnKeys []string
+	
+	// Заголовки столбцов
+	colHeaders []string
 
 	// Фактические ширины столбцов (используются для расчёта кликов мыши)
 	colWidths []int
@@ -53,6 +56,19 @@ func calcMaxWidth(key string, header string, data []map[string]interface{}) int 
 	return maxW + 2 // +2 для внутренних отступов
 }
 
+// updateColumns пересчитывает ширины столбцов на основе текущих данных и обновляет таблицу
+func (m *model) updateColumns() {
+	for i, key := range m.columnKeys {
+		m.colWidths[i] = calcMaxWidth(key, m.colHeaders[i], m.rowsData)
+	}
+	
+	columns := make([]table.Column, len(m.columnKeys))
+	for i, key := range m.columnKeys {
+		columns[i] = table.NewColumn(key, m.colHeaders[i], m.colWidths[i])
+	}
+	m.tableModel = m.tableModel.WithColumns(columns)
+}
+
 // NewModel создает начальную модель.
 func NewModel() model {
 	// Исходные данные для таблицы
@@ -62,28 +78,25 @@ func NewModel() model {
 		{colKeyID: "3", colKeyName: "Виктор", colKeyEmail: "victor@example.com", colKeyRole: "Editor"},
 	}
 
-	// Вычисляем оптимальные ширины столбцов
-	idW := calcMaxWidth(colKeyID, "ID", rawData)
-	nameW := calcMaxWidth(colKeyName, "Имя", rawData)
-	emailW := calcMaxWidth(colKeyEmail, "Email", rawData)
-	roleW := calcMaxWidth(colKeyRole, "Роль", rawData)
-
-	// Определяем столбцы с динамической шириной
-	columns := []table.Column{
-		table.NewColumn(colKeyID, "ID", idW),
-		table.NewColumn(colKeyName, "Имя", nameW),
-		table.NewColumn(colKeyEmail, "Email", emailW),
-		table.NewColumn(colKeyRole, "Роль", roleW),
-	}
-
 	m := model{
 		rowsData:   rawData,
 		cursorRow:  0,
 		cursorCol:  0,
 		columnKeys: []string{colKeyID, colKeyName, colKeyEmail, colKeyRole},
-		colWidths:  []int{idW, nameW, emailW, roleW},
+		colHeaders: []string{"ID", "Имя", "Email", "Роль"},
+		colWidths:  make([]int, 4),
 		editMode:   false,
 		editBuffer: "",
+	}
+
+	// Вычисляем начальные ширины
+	for i, key := range m.columnKeys {
+		m.colWidths[i] = calcMaxWidth(key, m.colHeaders[i], rawData)
+	}
+	
+	columns := make([]table.Column, len(m.columnKeys))
+	for i, key := range m.columnKeys {
+		columns[i] = table.NewColumn(key, m.colHeaders[i], m.colWidths[i])
 	}
 
 	// Создаем таблицу с базовыми настройками
@@ -160,6 +173,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				key := m.columnKeys[m.cursorCol]
 				m.rowsData[m.cursorRow][key] = m.editBuffer
 				m.editBuffer = ""
+				
+				// Пересчитываем и применяем новые ширины столбцов
+				m.updateColumns()
 			}
 			m.rebuildRows()
 		case "esc":
