@@ -31,22 +31,30 @@ type model struct {
 	// Индексы столбцов для удобства (в том же порядке, что и в таблице)
 	columnKeys []string
 
+	// Фактические ширины столбцов (используются для расчёта кликов мыши)
+	colWidths []int
+
 	// Режим редактирования
 	editMode bool
 	// Буфер для редактирования
 	editBuffer string
 }
 
+// calcMaxWidth вычисляет максимальную ширину текста в столбце (заголовок + данные)
+func calcMaxWidth(key string, header string, data []map[string]interface{}) int {
+	maxW := len([]rune(header))
+	for _, row := range data {
+		val := fmt.Sprintf("%v", row[key])
+		w := len([]rune(val))
+		if w > maxW {
+			maxW = w
+		}
+	}
+	return maxW + 2 // +2 для внутренних отступов
+}
+
 // NewModel создает начальную модель.
 func NewModel() model {
-	// Определяем столбцы
-	columns := []table.Column{
-		table.NewColumn(colKeyID, "ID", 5),
-		table.NewColumn(colKeyName, "Имя", 15),
-		table.NewColumn(colKeyEmail, "Email", 25),
-		table.NewColumn(colKeyRole, "Роль", 12),
-	}
-
 	// Исходные данные для таблицы
 	rawData := []map[string]interface{}{
 		{colKeyID: "1", colKeyName: "Анна", colKeyEmail: "anna@example.com", colKeyRole: "Admin"},
@@ -54,11 +62,26 @@ func NewModel() model {
 		{colKeyID: "3", colKeyName: "Виктор", colKeyEmail: "victor@example.com", colKeyRole: "Editor"},
 	}
 
+	// Вычисляем оптимальные ширины столбцов
+	idW := calcMaxWidth(colKeyID, "ID", rawData)
+	nameW := calcMaxWidth(colKeyName, "Имя", rawData)
+	emailW := calcMaxWidth(colKeyEmail, "Email", rawData)
+	roleW := calcMaxWidth(colKeyRole, "Роль", rawData)
+
+	// Определяем столбцы с динамической шириной
+	columns := []table.Column{
+		table.NewColumn(colKeyID, "ID", idW),
+		table.NewColumn(colKeyName, "Имя", nameW),
+		table.NewColumn(colKeyEmail, "Email", emailW),
+		table.NewColumn(colKeyRole, "Роль", roleW),
+	}
+
 	m := model{
 		rowsData:   rawData,
 		cursorRow:  0,
 		cursorCol:  0,
 		columnKeys: []string{colKeyID, colKeyName, colKeyEmail, colKeyRole},
+		colWidths:  []int{idW, nameW, emailW, roleW},
 		editMode:   false,
 		editBuffer: "",
 	}
@@ -188,13 +211,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Обрабатываем клики левой кнопкой мыши
 		if msg.Type == tea.MouseLeft {
 			// Определяем строку (заголовок и разделители занимают 3 строки)
-			// Смещение изменено с 2 на 3, чтобы клик совпадал с визуальным курсором
 			if msg.Y >= 3 && msg.Y < 3+len(m.rowsData) {
 				m.cursorRow = msg.Y - 3
 			}
-			// Определяем столбец по X координате
-			// Приблизительный расчёт с учётом ширины столбцов и рамок таблицы
-			colWidths := []int{5, 15, 25, 12}
+			// Определяем столбец по X координате с использованием динамических ширин
+			colWidths := m.colWidths
 			x := msg.X
 			colIdx := 0
 			currentX := 2 // отступ слева (рамка + пробел)
