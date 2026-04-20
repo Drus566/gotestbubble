@@ -1,14 +1,10 @@
 package main
 
-// These imports will be used later in the tutorial. If you save the file
-// now, Go might complain they are unused, but that's fine.
-// You may also need to run `go mod tidy` to download bubbletea and its
-// dependencies.
 import (
 	"fmt"
 	"os"
 
-	tea "charm.land/bubbletea/v2"
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 type model struct {
@@ -22,7 +18,7 @@ func (m model) Init() tea.Cmd {
 	return nil
 }
 
-func (m model) View() tea.View {
+func (m model) View() string {
 	// The header
 	s := "What should we buy at the market?\n\n"
 
@@ -49,14 +45,14 @@ func (m model) View() tea.View {
 	s += "\nPress q to quit.\n"
 
 	// Send the UI for rendering
-	return tea.NewView(s)
+	return s
 }
 
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 
 	// Is it a key press?
-	case tea.KeyPressMsg:
+	case tea.KeyMsg:
 
 		// Cool, what was the actual key pressed?
 		switch msg.String() {
@@ -79,7 +75,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		// The "enter" key and the space bar toggle the selected state
 		// for the item that the cursor is pointing at.
-		case "enter", "space":
+		case "enter", " ":
 			_, ok := m.selected[m.cursor]
 			if ok {
 				delete(m.selected, m.cursor)
