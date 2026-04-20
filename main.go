@@ -185,8 +185,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case tea.MouseMsg:
-		// Обрабатываем клики мыши только если не в режиме редактирования
-		if !m.editMode && msg.Type == tea.MouseLeft {
+		// Обрабатываем клики левой кнопкой мыши
+		if msg.Type == tea.MouseLeft {
 			// Определяем строку (заголовок занимает 2 строки)
 			if msg.Y >= 2 && msg.Y < 2+len(m.rowsData) {
 				m.cursorRow = msg.Y - 2
@@ -206,6 +206,14 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			if colIdx < len(m.columnKeys) {
 				m.cursorCol = colIdx
+			}
+			
+			// Переходим в режим редактирования при клике
+			if !m.editMode {
+				m.editMode = true
+				key := m.columnKeys[m.cursorCol]
+				currentValue := m.rowsData[m.cursorRow][key]
+				m.editBuffer = fmt.Sprintf("%v", currentValue)
 			}
 			m.rebuildRows()
 		}
