@@ -25,6 +25,7 @@ type model struct {
 	rowsData []map[string]interface{}
 
 	// Координаты курсора (выбранной ячейки)
+	// cursorRow == -1 означает, что выбран заголовок
 	cursorRow int
 	cursorCol int
 
@@ -41,6 +42,11 @@ type model struct {
 	editMode bool
 	// Буфер для редактирования
 	editBuffer string
+	// Флаг: редактируем ли мы заголовок
+	editingHeader bool
+	
+	// Видимость шапки таблицы
+	showHeader bool
 }
 
 // calcMaxWidth вычисляет максимальную ширину текста в столбце (заголовок + данные)
@@ -66,7 +72,7 @@ func (m *model) updateColumns() {
 	for i, key := range m.columnKeys {
 		columns[i] = table.NewColumn(key, m.colHeaders[i], m.colWidths[i])
 	}
-	m.tableModel = m.tableModel.WithColumns(columns)
+	m.tableModel = m.tableModel.WithColumns(columns).WithHeaderVisibility(m.showHeader)
 }
 
 // NewModel создает начальную модель.
@@ -79,14 +85,16 @@ func NewModel() model {
 	}
 
 	m := model{
-		rowsData:   rawData,
-		cursorRow:  0,
-		cursorCol:  0,
-		columnKeys: []string{colKeyID, colKeyName, colKeyEmail, colKeyRole},
-		colHeaders: []string{"ID", "Имя", "Email", "Роль"},
-		colWidths:  make([]int, 4),
-		editMode:   false,
-		editBuffer: "",
+		rowsData:      rawData,
+		cursorRow:     0,
+		cursorCol:     0,
+		columnKeys:    []string{colKeyID, colKeyName, colKeyEmail, colKeyRole},
+		colHeaders:    []string{"ID", "Имя", "Email", "Роль"},
+		colWidths:     make([]int, 4),
+		editMode:      false,
+		editBuffer:    "",
+		editingHeader: false,
+		showHeader:    true,
 	}
 
 	// Вычисляем начальные ширины
@@ -104,7 +112,8 @@ func NewModel() model {
 		Focused(true).
 		SelectableRows(false). // Мы управляем выделением сами
 		WithPageSize(len(rawData)).
-		HeaderStyle(lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("12")))
+		HeaderStyle(lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("12"))).
+		WithHeaderVisibility(m.showHeader)
 
 	// Первоначальное построение строк с подсветкой
 	m.rebuildRows()
@@ -121,11 +130,11 @@ func (m *model) rebuildRows() {
 		for colIdx, key := range m.columnKeys {
 			value := rowData[key]
 
-			// Если это выбранная ячейка
-			if rowIdx == m.cursorRow && colIdx == m.cursorCol {
+			// Если это выбранная ячейка (и мы не на заголовке)
+			if rowIdx == m.cursorRow && colIdx == m.cursorCol && m.cursorRow != -1 {
 				// В режиме редактирования показываем editBuffer с курсором, иначе значение
 				displayValue := value
-				if m.editMode {
+				if m.editMode && !m.editingHeader {
 					displayValue = m.editBuffer + "█"
 				}
 				// Применяем стиль
@@ -162,31 +171,39 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case "enter":
 			if !m.editMode {
-				// Входим в режим редактирования
 				m.editMode = true
-				key := m.columnKeys[m.cursorCol]
-				currentValue := m.rowsData[m.cursorRow][key]
-				m.editBuffer = fmt.Sprintf("%v", currentValue)
+				if m.cursorRow == -1 {
+					m.editingHeader = true
+					m.editBuffer = m.colHeaders[m.cursorCol]
+				} else {
+					m.editingHeader = false
+					key := m.columnKeys[m.cursorCol]
+					currentValue := m.rowsData[m.cursorRow][key]
+					m.editBuffer = fmt.Sprintf("%v", currentValue)
+				}
 			} else {
-				// Сохраняем изменения и выходим из режима редактирования
+				if m.editingHeader {
+					m.colHeaders[m.cursorCol] = m.editBuffer
+					m.updateColumns()
+				} else {
+					key := m.columnKeys[m.cursorCol]
+					m.rowsData[m.cursorRow][key] = m.editBuffer
+					m.updateColumns()
+				}
 				m.editMode = false
-				key := m.columnKeys[m.cursorCol]
-				m.rowsData[m.cursorRow][key] = m.editBuffer
+				m.editingHeader = false
 				m.editBuffer = ""
-				
-				// Пересчитываем и применяем новые ширины столбцов
-				m.updateColumns()
 			}
 			m.rebuildRows()
 		case "esc":
 			if m.editMode {
-				// Отмена редактирования
 				m.editMode = false
+				m.editingHeader = false
 				m.editBuffer = ""
 				m.rebuildRows()
 			}
 		case "up", "k":
-			if !m.editMode && m.cursorRow > 0 {
+			if !m.editMode && m.cursorRow > -1 {
 				m.cursorRow--
 				m.rebuildRows()
 			}
@@ -203,6 +220,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "right", "l":
 			if !m.editMode && m.cursorCol < len(m.columnKeys)-1 {
 				m.cursorCol++
+				m.rebuildRows()
+			}
+		case "v":
+			if !m.editMode {
+				m.showHeader = !m.showHeader
+				m.tableModel = m.tableModel.WithHeaderVisibility(m.showHeader)
 				m.rebuildRows()
 			}
 		default:
@@ -226,10 +249,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseMsg:
 		// Обрабатываем клики левой кнопкой мыши
 		if msg.Type == tea.MouseLeft {
-			// Определяем строку (заголовок и разделители занимают 3 строки)
-			if msg.Y >= 3 && msg.Y < 3+len(m.rowsData) {
+			// Определяем строку: заголовок занимает Y=0,1. Разделитель Y=2. Данные Y>=3
+			if msg.Y <= 1 {
+				m.cursorRow = -1
+			} else if msg.Y >= 3 && msg.Y < 3+len(m.rowsData) {
 				m.cursorRow = msg.Y - 3
 			}
+			
 			// Определяем столбец по X координате с использованием динамических ширин
 			colWidths := m.colWidths
 			x := msg.X
@@ -249,9 +275,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Переходим в режим редактирования при клике
 			if !m.editMode {
 				m.editMode = true
-				key := m.columnKeys[m.cursorCol]
-				currentValue := m.rowsData[m.cursorRow][key]
-				m.editBuffer = fmt.Sprintf("%v", currentValue)
+				if m.cursorRow == -1 {
+					m.editingHeader = true
+					m.editBuffer = m.colHeaders[m.cursorCol]
+				} else {
+					m.editingHeader = false
+					key := m.columnKeys[m.cursorCol]
+					currentValue := m.rowsData[m.cursorRow][key]
+					m.editBuffer = fmt.Sprintf("%v", currentValue)
+				}
 			}
 			m.rebuildRows()
 		}
@@ -267,21 +299,32 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m model) View() string {
 	tableView := m.tableModel.View()
 
-	helpText := "↑/↓/←/→: навигация • Enter: редактировать • Esc: отмена • q: выход"
+	helpText := "↑/↓/←/→: навигация • Enter: редактировать • v: скрыть/показать шапку • Esc: отмена • q: выход"
 	if m.editMode {
 		helpText = "Режим редактирования: введите текст • Enter: сохранить • Esc: отмена"
 	}
 
 	help := lipgloss.NewStyle().Foreground(lipgloss.Color("241")).Render(helpText)
 
-	cursorInfo := lipgloss.NewStyle().Foreground(lipgloss.Color("86")).Render(
-		fmt.Sprintf("Выбрано: Строка %d, Столбец %d", m.cursorRow+1, m.cursorCol+1),
-	)
+	cursorInfo := ""
+	if m.cursorRow == -1 {
+		cursorInfo = lipgloss.NewStyle().Foreground(lipgloss.Color("86")).Render(
+			fmt.Sprintf("Выбрано: Заголовок, Столбец %d", m.cursorCol+1),
+		)
+	} else {
+		cursorInfo = lipgloss.NewStyle().Foreground(lipgloss.Color("86")).Render(
+			fmt.Sprintf("Выбрано: Строка %d, Столбец %d", m.cursorRow+1, m.cursorCol+1),
+		)
+	}
 
 	editStatus := ""
 	if m.editMode {
+		target := "ячейки"
+		if m.editingHeader {
+			target = "заголовка"
+		}
 		editStatus = lipgloss.NewStyle().Foreground(lipgloss.Color("226")).Render(
-			"Режим редактирования активен",
+			fmt.Sprintf("Режим редактирования %s активен", target),
 		)
 	}
 
