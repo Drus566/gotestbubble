@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -47,6 +48,15 @@ type model struct {
 	
 	// Видимость шапки таблицы
 	showHeader bool
+
+	// Следующий ID для автоматической генерации
+	nextID int
+
+	// Настройки пагинации/скролла
+	currentPageSize   int
+	showPageSizeModal bool
+	pageSizeOptions   []int
+	pageSizeCursor    int
 }
 
 // calcMaxWidth вычисляет максимальную ширину текста в столбце (заголовок + данные)
@@ -72,7 +82,7 @@ func (m *model) updateColumns() {
 	for i, key := range m.columnKeys {
 		columns[i] = table.NewColumn(key, m.colHeaders[i], m.colWidths[i])
 	}
-	m.tableModel = m.tableModel.WithColumns(columns).WithHeaderVisibility(m.showHeader)
+	m.tableModel = m.tableModel.WithColumns(columns).WithHeaderVisibility(m.showHeader).WithPageSize(m.currentPageSize)
 }
 
 // NewModel создает начальную модель.
@@ -95,6 +105,10 @@ func NewModel() model {
 		editBuffer:    "",
 		editingHeader: false,
 		showHeader:    true,
+		nextID:        len(rawData) + 1,
+		currentPageSize: 3,
+		pageSizeOptions: []int{3, 5, 10, 20, 50},
+		pageSizeCursor:  0,
 	}
 
 	// Вычисляем начальные ширины
@@ -111,7 +125,7 @@ func NewModel() model {
 	m.tableModel = table.New(columns).
 		Focused(true).
 		SelectableRows(false). // Мы управляем выделением сами
-		WithPageSize(len(rawData)).
+		WithPageSize(m.currentPageSize).
 		HeaderStyle(lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("12"))).
 		WithHeaderVisibility(m.showHeader)
 
@@ -165,9 +179,56 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
+		// Обработка модального окна выбора размера страницы
+		if m.showPageSizeModal {
+			switch msg.String() {
+			case "up", "k":
+				if m.pageSizeCursor > 0 {
+					m.pageSizeCursor--
+				}
+			case "down", "j":
+				if m.pageSizeCursor < len(m.pageSizeOptions)-1 {
+					m.pageSizeCursor++
+				}
+			case "enter":
+				m.currentPageSize = m.pageSizeOptions[m.pageSizeCursor]
+				m.tableModel = m.tableModel.WithPageSize(m.currentPageSize)
+				m.showPageSizeModal = false
+			case "esc", "c":
+				m.showPageSizeModal = false
+			}
+			return m, cmd
+		}
+
 		switch msg.String() {
 		case "q", "ctrl+c":
 			return m, tea.Quit
+
+		case "c":
+			if !m.editMode {
+				m.showPageSizeModal = true
+				// Синхронизируем курсор с текущим размером
+				for i, opt := range m.pageSizeOptions {
+					if opt == m.currentPageSize {
+						m.pageSizeCursor = i
+						break
+					}
+				}
+			}
+
+		case "a":
+			if !m.editMode {
+				newRow := map[string]interface{}{
+					colKeyID:    fmt.Sprintf("%d", m.nextID),
+					colKeyName:  "Новое Имя",
+					colKeyEmail: "new@example.com",
+					colKeyRole:  "User",
+				}
+				m.rowsData = append(m.rowsData, newRow)
+				m.nextID++
+				m.updateColumns()
+				m.rebuildRows()
+			}
 
 		case "enter":
 			if !m.editMode {
@@ -247,6 +308,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case tea.MouseMsg:
+		// Закрываем модальное окно при клике мыши
+		if m.showPageSizeModal {
+			m.showPageSizeModal = false
+			return m, cmd
+		}
+
 		// Обрабатываем клики левой кнопкой мыши
 		if msg.Type == tea.MouseLeft {
 			// Определяем строку: заголовок занимает Y=0,1. Разделитель Y=2. Данные Y>=3
@@ -299,7 +366,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m model) View() string {
 	tableView := m.tableModel.View()
 
-	helpText := "↑/↓/←/→: навигация • Enter: редактировать • v: скрыть/показать шапку • Esc: отмена • q: выход"
+	helpText := "↑/↓/←/→: навигация • Enter: редактировать • v: скрыть/показать шапку • c: размер страницы • a: добавить строку • Esc: отмена • q: выход"
 	if m.editMode {
 		helpText = "Режим редактирования: введите текст • Enter: сохранить • Esc: отмена"
 	}
@@ -328,13 +395,42 @@ func (m model) View() string {
 		)
 	}
 
-	return lipgloss.JoinVertical(lipgloss.Left,
+	content := lipgloss.JoinVertical(lipgloss.Left,
 		tableView,
 		"",
 		cursorInfo,
 		editStatus,
-		help,
 	)
+
+	// Рендер модального окна выбора количества строк
+	if m.showPageSizeModal {
+		var options []string
+		for i, opt := range m.pageSizeOptions {
+			label := fmt.Sprintf("%d строк", opt)
+			if i == m.pageSizeCursor {
+				label = "▸ " + label
+			} else {
+				label = "  " + label
+			}
+			options = append(options, label)
+		}
+		modalBox := lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.Color("63")).
+			Padding(1, 2).
+			Render(
+				lipgloss.JoinVertical(lipgloss.Left,
+					lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("63")).Render("Количество строк на странице:"),
+					"",
+					strings.Join(options, "\n"),
+					"",
+					lipgloss.NewStyle().Foreground(lipgloss.Color("241")).Render("↑/↓: выбор • Enter: применить • Esc/c: закрыть"),
+				),
+			)
+		content = lipgloss.JoinVertical(lipgloss.Left, content, "", modalBox)
+	}
+
+	return lipgloss.JoinVertical(lipgloss.Left, content, "", help)
 }
 
 func main() {
